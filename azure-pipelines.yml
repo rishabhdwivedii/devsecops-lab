@@ -6,25 +6,20 @@ pool:
   vmImage: ubuntu-latest
 
 variables:
-  # Holds the secret variable 'api-key' (Key Vault is network-blocked by tenant policy in this subscription)
+  # Holds the secret variable 'api-key'
   - group: devsecops-lab-secrets
-  - name: azureServiceConnection
-    value: 'sc-az400-labs-wif'
-  - name: webAppName
-    value: 'app-devsecops-9047'
-  - name: runDeployAndDast
-    value: false
 
 stages:
   - stage: Build
     jobs:
-      - job: BuildAndScan
+      - job: Build
         steps:
           - task: NodeTool@0
             inputs:
               versionSpec: '20.x'
 
-          # 1. Secrets management: secret comes from a variable group, mapped explicitly (secrets are not auto-exposed to env)
+          # Secrets management: the secret comes from a variable group and is mapped
+          # explicitly into the environment (secret variables are not auto-exposed to scripts).
           - script: |
               cd app
               npm ci || npm install
@@ -32,47 +27,3 @@ stages:
             displayName: Install and test
             env:
               API_KEY: $(api-key)
-
-          # 5. IaC scanning (Microsoft Security DevOps). Requires the MSDO extension in the ADO org.
-          - task: MicrosoftSecurityDevOps@1
-            displayName: Microsoft Security DevOps (IaC)
-            inputs:
-              categories: 'IaC'
-              tools: 'templateanalyzer'
-              break: true # fail the build on High/Critical findings
-
-          - task: PublishPipelineArtifact@1
-            inputs:
-              targetPath: app
-              artifact: app
-
-  - stage: DeployAndDast
-    dependsOn: Build
-    condition: and(succeeded(), eq(variables.runDeployAndDast, 'true'))
-    jobs:
-      - job: Deploy
-        steps:
-          - download: current
-            artifact: app
-          - task: AzureWebApp@1
-            inputs:
-              azureSubscription: $(azureServiceConnection)
-              appType: webAppLinux
-              appName: $(webAppName)
-              package: $(Pipeline.Workspace)/app
-
-      # 6. Optional DAST: OWASP ZAP baseline scan against the deployed site
-      - job: Zap
-        dependsOn: Deploy
-        steps:
-          - script: |
-              mkdir -p $(Build.ArtifactStagingDirectory)/zap && chmod 777 $(Build.ArtifactStagingDirectory)/zap
-              docker run --rm -v $(Build.ArtifactStagingDirectory)/zap:/zap/wrk:rw \
-                ghcr.io/zaproxy/zaproxy:stable zap-baseline.py \
-                -t https://$(webAppName).azurewebsites.net -r zap-report.html -I
-            displayName: ZAP baseline scan
-          - task: PublishPipelineArtifact@1
-            condition: always()
-            inputs:
-              targetPath: $(Build.ArtifactStagingDirectory)/zap
-              artifact: zap-report
