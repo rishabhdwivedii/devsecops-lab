@@ -211,7 +211,160 @@ az pipelines variable-group delete --group-id $gid --yes
 
 Also remove the Defender for Cloud connector, and delete or archive the GitHub repo if you no longer need it.
 
-## 7. Verification checklist
+## 7. Where to observe each thing
+
+Repo: `https://github.com/rishabhdwivedii/devsecops-lab`. Replace the org, project and pipeline ID with yours if they differ.
+
+| What | URL | What to look for |
+|---|---|---|
+| Security features on/off | https://github.com/rishabhdwivedii/devsecops-lab/settings/security_analysis | Dependabot, secret scanning, push protection enabled |
+| Required checks on `main` | https://github.com/rishabhdwivedii/devsecops-lab/settings/branches | Branch rule requiring `analyze` and `dependency-review` |
+| Secret scanning alerts | https://github.com/rishabhdwivedii/devsecops-lab/security/secret-scanning | Leaked-secret alerts and push-protection bypasses |
+| Dependabot alerts | https://github.com/rishabhdwivedii/devsecops-lab/security/dependabot | Alerts for `lodash`, `express`, `minimist`; open and closed tabs |
+| Code scanning (CodeQL) alerts | https://github.com/rishabhdwivedii/devsecops-lab/security/code-scanning | SQL injection, XSS, command injection; status moves to Fixed after a merge |
+| Dependency graph | https://github.com/rishabhdwivedii/devsecops-lab/network/dependencies | The npm packages GitHub knows about |
+| GitHub Actions runs | https://github.com/rishabhdwivedii/devsecops-lab/actions | CodeQL and Dependency review workflow runs |
+| Pull requests (checks, Dependabot PRs) | https://github.com/rishabhdwivedii/devsecops-lab/pulls | Red or green checks on each PR |
+| Azure Pipelines runs | https://dev.azure.com/risdwivedi/project/_build?definitionId=66 | Run result, step logs, `***` masking |
+| Variable group (secret) | https://dev.azure.com/risdwivedi/project/_library?itemType=VariableGroups | `devsecops-lab-secrets` with a locked `api-key` |
+| Service connections | https://dev.azure.com/risdwivedi/project/_settings/adminservices | The GitHub connection used by the pipeline |
+| Defender for Cloud overview | https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/overview | Left menu: Environment settings (connectors), DevOps security (findings) |
+
+## 8. Demo playbook: changes to make and what you should see
+
+Run these from a clone of the repo. Each demo uses its own branch so `main` stays clean. Open pull requests from `https://github.com/rishabhdwivedii/devsecops-lab/compare/<branch>?expand=1`.
+
+```mermaid
+flowchart TD
+    A["Create demo branch"] --> B["Make the change"]
+    B --> C["Push the branch"]
+    C --> D["Open a PR or run the pipeline"]
+    D --> E["Observe the result at the URL from section 7"]
+    E --> F["Delete the branch"]
+```
+
+### Demo A: secret masking in Azure Pipelines
+
+```powershell
+git checkout main; git pull; git checkout -b demo/secret-mask
+```
+
+Add this step under `steps:` in `azure-pipelines.yml`:
+
+```yaml
+          - script: echo "API_KEY is $API_KEY"
+            displayName: Prove masking
+            env:
+              API_KEY: $(api-key)
+```
+
+```powershell
+git commit -am "demo: print secret"; git push -u origin demo/secret-mask
+az pipelines run --name devsecops-lab --branch demo/secret-mask
+```
+
+Observe: the pipeline run log for "Prove masking" prints `API_KEY is ***`. The pipeline only triggers on `main`, so run it manually as above. Clean up: `git checkout main; git branch -D demo/secret-mask; git push origin --delete demo/secret-mask`.
+
+### Demo B: secret scanning and push protection
+
+```powershell
+git checkout main; git checkout -b demo/secret
+$k = [Convert]::ToBase64String((1..64 | % { Get-Random -Maximum 256 }))
+"AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=demo;AccountKey=$k;EndpointSuffix=core.windows.net" | Set-Content leaked.env
+git add leaked.env; git commit -m "demo: add config"; git push -u origin demo/secret
+```
+
+Observe: the push is rejected with a `GH013: Repository rule violations ... Push cannot contain secrets` message. If it isn't blocked, check the secret scanning alerts page. If neither happens, the random value wasn't recognised. Create a short-lived GitHub personal access token in your own account, put it in the file instead, and push. Revoke it straight afterwards.
+
+Clean up: `git reset --hard HEAD~1; git checkout main; git branch -D demo/secret`. If an alert was created, close it as "Used in tests".
+
+### Demo C: dependency review blocks a vulnerable package
+
+```powershell
+git checkout main; git checkout -b demo/vuln-dep
+cd app; npm pkg set dependencies.minimist=1.2.0; cd ..
+git commit -am "demo: add vulnerable minimist"; git push -u origin demo/vuln-dep
+```
+
+Open the PR. Observe: the `Dependency review` check fails and lists `minimist@1.2.0` with its advisories (high or critical). The PR page shows it as a required check that blocks the merge. Close the PR without merging.
+
+### Demo D: dependency review blocks a licence
+
+Deterministic version that doesn't need a real GPL package. Make a new branch:
+
+```powershell
+git checkout main; git checkout -b demo/license
+cd app; npm pkg set dependencies.chalk=4.1.2; cd ..
+```
+
+In `.github/workflows/dependency-review.yml`, change `deny-licenses:` to `MIT`. Then:
+
+```powershell
+git commit -am "demo: deny MIT, add chalk"; git push -u origin demo/license
+```
+
+Open the PR. Observe: `Dependency review` fails with a licence violation for `chalk` (MIT). This shows the licence policy mechanism without needing a real GPL package. Close the PR without merging.
+
+### Demo E: CodeQL catches a new vulnerability in a PR
+
+```powershell
+git checkout main; git checkout -b demo/cmd-injection
+```
+
+Add to `app/server.js`, above `const port`:
+
+```javascript
+const { exec } = require('child_process');
+app.get('/ping', (req, res) => {
+  exec('ping -c 1 ' + req.query.host, (err, out) => res.send(out));
+});
+```
+
+```powershell
+git commit -am "demo: add ping endpoint"; git push -u origin demo/cmd-injection
+```
+
+Open the PR. Observe: the `CodeQL` / `analyze` check runs and reports a new "Uncontrolled command line" alert, annotated on the changed lines. The alert also appears under the code scanning page for the branch. Close the PR without merging.
+
+### Demo F: fix the existing CodeQL findings
+
+```powershell
+git checkout main; git checkout -b fix/sqli-xss
+```
+
+In `app/server.js`, change the two vulnerable handlers:
+
+```javascript
+const sql = 'SELECT * FROM users WHERE name = ?';
+db.all(sql, [req.query.name], (err, rows) => { ... });
+```
+
+```javascript
+res.send('<h1>Hello ' + _.escape(req.query.name) + '</h1>');
+```
+
+```powershell
+git commit -am "fix: parameterize query and escape output"; git push -u origin fix/sqli-xss
+```
+
+Open the PR and merge it once checks are green. Observe: after the CodeQL run on `main` finishes, the SQL injection and XSS alerts move to the Closed tab as "Fixed".
+
+### Demo G: fix the vulnerable dependencies
+
+```powershell
+git checkout main; git pull; git checkout -b fix/deps
+cd app; npm pkg set dependencies.lodash=4.17.21 dependencies.express=4.21.2; cd ..
+git commit -am "fix: bump lodash and express"; git push -u origin fix/deps
+```
+
+Open the PR and merge it. Observe: the Dependabot alerts for these packages close, and the Azure Pipelines run on `main` still succeeds. You can also merge the PRs Dependabot opens by itself (pull requests page, filter by author `dependabot`).
+
+### Demo H: Defender for Cloud
+
+1. Open the Defender for Cloud overview URL from section 7 and go to Environment settings to confirm the GitHub connector is Connected.
+2. Open DevOps security. Observe: the repo is listed with code scanning, secret and dependency finding counts that match GitHub. Findings can take some time to sync after a change.
+
+## 9. Verification checklist
 
 - [ ] Pipeline run succeeds and the secret is masked as `***` in logs
 - [ ] A fake token push is blocked or alerted
@@ -221,7 +374,7 @@ Also remove the Defender for Cloud connector, and delete or archive the GitHub r
 - [ ] Defender for Cloud DevOps security lists the repo and findings
 - [ ] After fixes, CodeQL alerts close
 
-## 8. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -230,7 +383,7 @@ Also remove the Defender for Cloud connector, and delete or archive the GitHub r
 | `--query "api-key.isSecret"` fails | A hyphen in a JMESPath key | Quote the key, or drop `--query` |
 | No Dependabot or CodeQL alerts | Features not enabled, or private repo without GHAS licence | Make the repo public or enable GHAS (Step 4) |
 
-## 9. Reference: AZ-400 topics covered
+## 11. Reference: AZ-400 topics covered
 
 - Secrets and variable management in pipelines
 - Secret scanning and push protection
