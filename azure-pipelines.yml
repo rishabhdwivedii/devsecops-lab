@@ -9,7 +9,7 @@ variables:
   # Holds the secret variable 'api-key' (Key Vault is network-blocked by tenant policy in this subscription)
   - group: devsecops-lab-secrets
   - name: azureServiceConnection
-    value: 'sc-devsecops-lab'
+    value: 'sc-az400-labs-wif'
   - name: webAppName
     value: 'app-devsecops-9047'
   - name: runDeployAndDast

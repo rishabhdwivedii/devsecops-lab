@@ -6,7 +6,7 @@ Source of truth: GitHub (`github.com/rishabhdwivedii/devsecops-lab`). CI: Azure 
 1. Create the GitHub repo `devsecops-lab` and push this folder.
 2. Run `scripts/setup.ps1`. It creates the resource group, Key Vault and App Service.
 3. Create the ADO variable group `devsecops-lab-secrets` with a secret variable `api-key`.
-4. For the optional deploy stage, create an Azure Resource Manager service connection (workload identity federation, scoped to `rg-devsecops-lab`) named `sc-devsecops-lab`.
+4. For the optional deploy stage, create an Azure Resource Manager service connection (workload identity federation, scoped to `rg-devsecops-lab`) (this lab reuses the existing `sc-az400-labs-wif`).
 5. Install the **Microsoft Security DevOps** extension in the ADO org.
 6. Pipelines > New pipeline > GitHub > this repo > existing `azure-pipelines.yml`. Update the variables at the top.
 
